@@ -28,6 +28,22 @@ Nginx 18617、FastAPI 19617、PostgreSQL 18117，与 Python worker、Redis 为�
 
 应用用测量峰值除谐波阶数转换到基础频率，与深度平方和二三阶校正共同拟合 Huber 回归。保留训练摘要、离群峰数和系数，用实测深度区间搜索建议。探针 `probe` 和验收 `check` 定义于 `tones.py` 与调音迁移。交割要求最后三条为不同片段，塞深与建议各差不超过 0.20 mm，三峰归一化跨度不超过 6 Hz，三次基频跨度最多 4 Hz，每次基频在器身目标容差内。配套唯一性由串行物理库存锁和数据库唯一约束执行。
 
+## 晚班共用试音房领单
+
+晚班只有一间试音房，技师开班时登记当班段数与急件器身：
+
+```bash
+curl -fsS -X POST http://localhost:18617/shifts -H "Authorization: Bearer $ADMIN" \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"SHIFT-EVE-1","segment_quota":6,"urgent_sessions":["GUI-SESS-A"]}'
+```
+
+领单接口 `POST /shifts/{code}/claims`（可选 `session_code` 指定某台）按各台的扫试实测估计音高与把握，返回 `depth_mm`（塞件行程内）、`estimated_hz`、`confidence`、`priority` 与 `reason`。急件优先，其次目标音附近的缺测段。`GET /shifts/{code}/queue` 只看排队建议，不扣名额。
+
+- 同一班次无论几人同时提交，最多发放 `segment_quota` 段（班次行 `FOR UPDATE` 加计数）。
+- 未交回音片前，同一器身或同一塞件只派给一人（`shift_claims` 上的部分唯一索引）。
+- 晚到实测用 `POST /shifts/{code}/claims/{claim_id}/return` 交回；记录仍挂在原单的原班次，不占新班名额，下一回派单会把这条实测算进曲线，并在 `reason` 里注明。
+
 ## 目录结构
 
 ```text
@@ -46,10 +62,13 @@ Nginx 18617、FastAPI 19617、PostgreSQL 18117，与 Python worker、Redis 为�
 │   │   ├── harmonic_fit.py  按谐波观测拟合塞件深度建议
 │   │   ├── fit_records.py   保存配频模型计算结果
 │   │   ├── handoffs.py      核对验证证据并登记成套交接
+│   │   ├── dispatch.py      按扫试估计音高、把握与下一段塞深
+│   │   ├── dispatch_service.py 班次名额、领单与交回（含晚到归原单）
 │   │   ├── tasks.py         为 worker 注册本项目的异步任务
 │   │   └── seed.py          准备业务演示数据
-│   ├── migrations/          按编号执行的 PostgreSQL 迁移，覆盖器身塞件、试奏台架、配频模型和成套记录
-│   │   └── 001_core.sql     创建账号、审计事件和任务队列表
+│   ├── migrations/          按编号执行的 PostgreSQL 迁移，覆盖器身塞件、试奏台架、配频模型、成套记录和晚班领单
+│   │   ├── 001_core.sql     创建账号、审计事件和任务队列表
+│   │   └── 050_shift_dispatch.sql 晚班名额、领单与交回
 │   └── scripts/             演示环境初始化命令
 │       └── seed_demo.py     初始化演示账号并导入业务样例
 ├── gateway/                 Nginx 网关配置
